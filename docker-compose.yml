@@ -1,0 +1,44 @@
+services:
+  vllm:
+    image: ${VLLM_IMAGE}
+    restart: unless-stopped
+    privileged: true
+    devices:
+      - /dev/kfd:/dev/kfd
+      - /dev/dri:/dev/dri
+    ports:
+      - "127.0.0.1:${VLLM_HOST_PORT}:${VLLM_CONTAINER_PORT}"
+    volumes:
+      - ${VLLM_HOST_MODELS_DIR}:${VLLM_CONTAINER_MODELS_DIR}
+    environment:
+      HF_HOME: ${VLLM_HF_HOME}
+      HF_HUB_CACHE: ${VLLM_HUB_CACHE}
+      HF_ASSETS_CACHE: ${VLLM_ASSETS_CACHE}
+      HSA_OVERRIDE_GFX_VERSION: ${HSA_OVERRIDE_GFX_VERSION}
+      HIP_VISIBLE_DEVICES: ${HIP_VISIBLE_DEVICES}
+      VLLM_ENABLE_RESPONSES_API_STORE: ${VLLM_ENABLE_RESPONSES_API_STORE}
+    command:
+      - vllm
+      - serve
+      - ${VLLM_MODEL_ID}
+      - --revision
+      - ${VLLM_MODEL_REVISION}
+      - --served-model-name
+      - ${VLLM_SERVED_MODEL_NAME}
+      - --reasoning-parser
+      - ${VLLM_REASONING_PARSER}
+      - --host
+      - 0.0.0.0
+      - --port
+      - ${VLLM_CONTAINER_PORT}
+      - --generation-config
+      - ${VLLM_GENERATION_CONFIG}
+      - --kv-cache-memory-bytes
+      - ${VLLM_KV_CACHE_MEMORY_BYTES}
+      - --max-model-len
+      - ${VLLM_MAX_MODEL_LEN}
+      - --max-num-batched-tokens
+      - ${VLLM_MAX_NUM_BATCHED_TOKENS}
+      - --max-num-seqs
+      - ${VLLM_MAX_NUM_SEQS}
+      - --enforce-eager

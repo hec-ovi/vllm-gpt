@@ -1,0 +1,629 @@
+# Strix Halo GPT-OSS vLLM — Complete Reference
+
+This repository is a minimal Docker Compose wrapper for running `openai/gpt-oss-20b` behind an OpenAI-style `/v1/responses` API on AMD Strix Halo.
+
+It is intentionally narrow:
+
+- one service
+- one model
+- one mounted host cache
+- one prebuilt ROCm/vLLM image
+- no backend
+- no custom gateway
+- no source build
+
+That is the point. The earlier broad versions were harder to reason about. This one keeps only the part that actually worked.
+
+## Verified Runtime
+
+During live testing, the image tag and the runtime-reported version were:
+
+- image tag: `rocm/vllm-dev:rocm7.2_navi_ubuntu24.04_py3.12_pytorch_2.9_vllm_0.14.0rc0`
+- API server reported: `vLLM API server version 0.14.0rc1.dev2+g7d9f6663a.d20260121`
+
+Important implication:
+
+- this is not a clean stable release line
+- this helps explain some of the rough edges we observed in Responses behavior
+
+## Repository Layout
+
+```text
+.
+├── .env.template
+├── .gitignore
+├── README.md
+├── llm.txt
+└── docker-compose.yml
+```
+
+There is no `Dockerfile`.
+
+Reason:
+
+- the working path on Strix Halo was the prebuilt AMD image
+- source-building vLLM was not the winning route for this repo
+- the public repo should expose the smallest reproducible surface
+
+## `.env.template`
+
+Exact file:
+
+```env
+# Prebuilt AMD / vLLM image lane.
+VLLM_IMAGE=rocm/vllm-dev:rocm7.2_navi_ubuntu24.04_py3.12_pytorch_2.9_vllm_0.14.0rc0
+
+# Host model cache root. This directory should contain hf/, hub/, and assets/.
+VLLM_HOST_MODELS_DIR=/absolute/path/to/vllm-cache
+VLLM_CONTAINER_MODELS_DIR=/models/vllm
+VLLM_HF_HOME=/models/vllm/hf
+VLLM_HUB_CACHE=/models/vllm/hub
+VLLM_ASSETS_CACHE=/models/vllm/assets
+
+# Model selection.
+VLLM_MODEL_ID=openai/gpt-oss-20b
+VLLM_MODEL_REVISION=6cee5e81ee83917806bbde320786a8fb61efebee
+VLLM_SERVED_MODEL_NAME=openai/gpt-oss-20b
+
+# Network.
+VLLM_HOST_PORT=8000
+VLLM_CONTAINER_PORT=8000
+
+# GPT-OSS / Responses settings.
+VLLM_GENERATION_CONFIG=vllm
+VLLM_REASONING_PARSER=openai_gptoss
+
+# Conservative Strix Halo profile:
+# 4 GiB hard KV cache cap, 131072 max length, 8192 prefill chunking, one active sequence.
+VLLM_KV_CACHE_MEMORY_BYTES=4294967296
+VLLM_MAX_MODEL_LEN=131072
+VLLM_MAX_NUM_BATCHED_TOKENS=8192
+VLLM_MAX_NUM_SEQS=1
+
+# ROCm device setup.
+HSA_OVERRIDE_GFX_VERSION=11.5.1
+HIP_VISIBLE_DEVICES=0
+
+# Keep disabled by default.
+# Set to 1 only if you want vLLM-managed previous_response_id / background cancel,
+# accepting in-memory-only state and the upstream memory-leak warning.
+VLLM_ENABLE_RESPONSES_API_STORE=0
+```
+
+## `.env.template` Explained Line By Line
+
+### `VLLM_IMAGE`
+
+The exact prebuilt image we validated on Strix Halo.
+
+Why it exists:
+
+- this repo is not building vLLM locally
+- it pulls a ready ROCm/vLLM stack
+
+Why it matters:
+
+- this is the single biggest compatibility decision in the repo
+- other vLLM ROCm images failed earlier on this hardware path
+
+### `VLLM_HOST_MODELS_DIR`
+
+Absolute host path to the model-cache root mounted into the container.
+
+Expected layout under that directory:
+
+- `hf/`
+- `hub/`
+- `assets/`
+
+In the tested machine, the actual model weights were under:
+
+- `hub/models--openai--gpt-oss-20b/snapshots/<revision>/...`
+
+This is a host mount, not an image-baked model copy.
+
+### `VLLM_CONTAINER_MODELS_DIR`
+
+Where the host cache appears inside the container.
+
+This is the mount target used by Compose.
+
+### `VLLM_HF_HOME`
+
+Hugging Face cache root inside the container.
+
+Why set it explicitly:
+
+- keeps cache lookups deterministic
+- avoids falling back to ad-hoc container home directories
+
+### `VLLM_HUB_CACHE`
+
+Path to the Hugging Face `hub` cache inside the container.
+
+This is where the actual model snapshots and blobs live.
+
+### `VLLM_ASSETS_CACHE`
+
+Path to the Hugging Face `assets` cache inside the container.
+
+Not the main weight store, but part of the mounted cache tree.
+
+### `VLLM_MODEL_ID`
+
+The model id passed to `vllm serve`.
+
+Default:
+
+- `openai/gpt-oss-20b`
+
+### `VLLM_MODEL_REVISION`
+
+Pinned Hugging Face revision hash.
+
+Why pin it:
+
+- avoids drifting model metadata
+- makes tests reproducible
+- makes the local snapshot path stable
+
+### `VLLM_SERVED_MODEL_NAME`
+
+The name returned by the server in `/v1/models` and used by clients in requests.
+
+Keeping it equal to the upstream model id is the least confusing option.
+
+### `VLLM_HOST_PORT`
+
+Host-side TCP port.
+
+This repo binds on loopback only:
+
+- `127.0.0.1:${VLLM_HOST_PORT}:${VLLM_CONTAINER_PORT}`
+
+That is an intentional local-first security default.
+
+### `VLLM_CONTAINER_PORT`
+
+Port exposed by the vLLM process inside the container.
+
+Default:
+
+- `8000`
+
+### `VLLM_GENERATION_CONFIG`
+
+Set to `vllm`.
+
+Why keep it:
+
+- this tells vLLM to use its own generation config instead of inheriting arbitrary model-repo generation settings
+
+This is a defensive choice.
+
+### `VLLM_REASONING_PARSER`
+
+Set to `openai_gptoss`.
+
+Why it matters:
+
+- GPT-OSS uses Harmony-style reasoning/tool structure
+- this parser is the piece that lets vLLM interpret that structure for Responses
+
+This is not optional for the behavior we validated.
+
+### `VLLM_KV_CACHE_MEMORY_BYTES`
+
+Hard cap for KV cache memory.
+
+Current value:
+
+- `4294967296`
+- exactly `4 GiB`
+
+Why this exists:
+
+- Strix Halo is UMA/shared memory
+- earlier auto-sizing caused vLLM to reserve a huge KV cache pool
+- that was technically valid but wasteful for a single-session local profile
+
+What this changed in practice:
+
+- model load: `14.2905 GiB`
+- fixed KV cache: `4.00 GiB`
+- total explicit device-side budget: about `18.29 GiB`
+
+This is one of the most important settings in the file.
+
+### `VLLM_MAX_MODEL_LEN`
+
+Set to `131072`.
+
+Meaning:
+
+- total sequence cap per request
+- aligned to GPT-OSS published max context
+
+This is not “input only”.
+It is the sequence budget vLLM uses for the request.
+
+### `VLLM_MAX_NUM_BATCHED_TOKENS`
+
+Set to `8192`.
+
+Why keep it conservative:
+
+- chunked prefill stays reasonable
+- avoids pushing too hard on a new hardware path
+
+### `VLLM_MAX_NUM_SEQS`
+
+Set to `1`.
+
+Meaning:
+
+- one active sequence at a time
+
+Why:
+
+- this repo is tuned as a single-session or low-concurrency local baseline
+- it is not pretending to be a throughput-first production cluster profile
+
+### `HSA_OVERRIDE_GFX_VERSION`
+
+Set to `11.5.1`.
+
+This is a critical Strix Halo compatibility knob.
+
+Why:
+
+- ROCm lanes on this hardware were more reliable when forced to the matching gfx version override
+
+### `HIP_VISIBLE_DEVICES`
+
+Set to `0`.
+
+Why:
+
+- pins the container to one visible GPU device
+- simple and explicit
+
+### `VLLM_ENABLE_RESPONSES_API_STORE`
+
+Default in the template:
+
+- `0`
+
+Why disabled by default:
+
+- upstream warns it can leak memory
+- responses are stored in memory only
+- responses are lost when the server restarts
+
+When to set it to `1`:
+
+- only if you explicitly want vLLM-managed `previous_response_id`
+- or background response cancel
+
+Why this is not a production memory solution:
+
+- no persistence
+- no eviction
+- no long-lived session discipline
+
+## `docker-compose.yml`
+
+Exact file:
+
+```yaml
+services:
+  vllm:
+    image: ${VLLM_IMAGE}
+    restart: unless-stopped
+    privileged: true
+    devices:
+      - /dev/kfd:/dev/kfd
+      - /dev/dri:/dev/dri
+    ports:
+      - "127.0.0.1:${VLLM_HOST_PORT}:${VLLM_CONTAINER_PORT}"
+    volumes:
+      - ${VLLM_HOST_MODELS_DIR}:${VLLM_CONTAINER_MODELS_DIR}
+    environment:
+      HF_HOME: ${VLLM_HF_HOME}
+      HF_HUB_CACHE: ${VLLM_HUB_CACHE}
+      HF_ASSETS_CACHE: ${VLLM_ASSETS_CACHE}
+      HSA_OVERRIDE_GFX_VERSION: ${HSA_OVERRIDE_GFX_VERSION}
+      HIP_VISIBLE_DEVICES: ${HIP_VISIBLE_DEVICES}
+      VLLM_ENABLE_RESPONSES_API_STORE: ${VLLM_ENABLE_RESPONSES_API_STORE}
+    command:
+      - vllm
+      - serve
+      - ${VLLM_MODEL_ID}
+      - --revision
+      - ${VLLM_MODEL_REVISION}
+      - --served-model-name
+      - ${VLLM_SERVED_MODEL_NAME}
+      - --reasoning-parser
+      - ${VLLM_REASONING_PARSER}
+      - --host
+      - 0.0.0.0
+      - --port
+      - ${VLLM_CONTAINER_PORT}
+      - --generation-config
+      - ${VLLM_GENERATION_CONFIG}
+      - --kv-cache-memory-bytes
+      - ${VLLM_KV_CACHE_MEMORY_BYTES}
+      - --max-model-len
+      - ${VLLM_MAX_MODEL_LEN}
+      - --max-num-batched-tokens
+      - ${VLLM_MAX_NUM_BATCHED_TOKENS}
+      - --max-num-seqs
+      - ${VLLM_MAX_NUM_SEQS}
+      - --enforce-eager
+```
+
+### Important Compose Decisions
+
+#### `privileged: true`
+
+Used because this is an ROCm/GPU container and the working path on this machine used privileged access successfully.
+
+#### `/dev/kfd` and `/dev/dri`
+
+These are the AMD device nodes passed through to the container.
+
+Without them, the container cannot access the GPU.
+
+#### Loopback-only port binding
+
+The host port is bound to `127.0.0.1`, not `0.0.0.0`.
+
+This is intentional:
+
+- safer local default
+- avoids exposing the inference API on the LAN by accident
+
+#### `--enforce-eager`
+
+This is a stability-first choice.
+
+What it costs:
+
+- disables some graph/compile optimizations
+- logs clearly showed eager mode disabling cudagraphs / inductor optimizations
+
+Why it stayed:
+
+- the tested working route used it
+- correctness and boot reliability came first in this repo
+
+## What We Verified Live
+
+### Basic API
+
+Working:
+
+- `GET /health`
+- `GET /v1/models`
+- `POST /v1/responses`
+
+### Function Tool Call Round Trip
+
+Verified:
+
+1. send `input` plus a normal Responses `tools` array
+2. receive a structured `function_call`
+3. send `function_call_output`
+4. receive final assistant message
+
+Actual verified behavior:
+
+- `tool_choice: "required"` returned `400`
+- `tool_choice: "auto"` worked
+
+So the safe rule on this image is:
+
+- hardcode `tool_choice` to `auto`
+
+### Streaming Tool Calls
+
+Yes, tool calls stream.
+
+We observed SSE events such as:
+
+- `response.reasoning_text.delta`
+- `response.function_call_arguments.delta`
+- `response.function_call_arguments.done`
+- `response.output_item.done`
+- `response.completed`
+
+Important nuance:
+
+- the tool call itself streams
+- the tool execution is not magically completed by your backend unless your backend actually performs it
+
+So your backend loop must still be:
+
+1. receive tool call
+2. execute tool
+3. send `function_call_output`
+
+## Responses Semantics We Observed
+
+### Reasoning Tokens Can Consume The Output Budget
+
+This is one of the most important caveats in the repo.
+
+We reproduced:
+
+- request with low `max_output_tokens`
+- model generated visible `reasoning` content first
+- reasoning tokens were counted against the same output budget
+- final assistant message was never emitted
+- response still came back with `status: "incomplete"`
+
+That means:
+
+- the output was not truly empty
+- the budget was spent inside the reasoning channel
+
+This is why the README calls it a practical production issue even though it can be defended as technically consistent.
+
+### `reasoning.effort` Caveats
+
+During testing:
+
+- `reasoning.effort="minimal"` was not reliable
+- `reasoning.effort="none"` produced a server-side `500` on this image path
+
+Do not build production assumptions on those controls here.
+
+## Tooling Semantics
+
+### Do You Need To Send `tools` Every Request?
+
+For a backend using Responses natively, yes, that is the safe stance.
+
+Treat `tools` as request-level configuration.
+
+Why:
+
+- it keeps every turn explicit
+- it matches the normal OpenAI-style pattern
+- it avoids relying on hidden server-side assumptions
+
+### Should vLLM Own Tool Execution?
+
+No, not for the architecture this repo should represent.
+
+Let vLLM do:
+
+- inference
+- tool-call generation
+- tool-call streaming
+
+Let your backend do:
+
+- schema ownership
+- tool execution
+- retries
+- validation
+- timeouts
+- policy
+- persistence
+
+That keeps the serving layer thin and the orchestration layer under your control.
+
+## Memory And Session State
+
+### vLLM Response Store
+
+This image can keep response history in memory if `VLLM_ENABLE_RESPONSES_API_STORE=1`.
+
+What that enables:
+
+- `previous_response_id`
+- background response retrieval/cancel
+
+What it does not give you:
+
+- durable session memory
+- persistence across restart
+- safe long-running production history retention
+
+Upstream warning:
+
+- stored messages are never removed
+- memory leak risk exists
+
+So the production recommendation is simple:
+
+- keep the vLLM store off by default
+- implement session memory in your backend or database
+
+### Prefix / KV Cache Reuse
+
+vLLM did reuse repeated prefixes. We observed nonzero `cached_tokens` in responses.
+
+That means:
+
+- repeated history can become cheaper to recompute
+- but this is an inference optimization, not durable “chat memory”
+
+Do not confuse:
+
+- cache reuse
+- with persisted conversation state
+
+They are different things.
+
+## Long-Context Limitations We Observed
+
+### Hard Over-Limit Case
+
+When a prompt exceeded the configured `131072` max length, vLLM returned a clean `400`.
+
+That part behaved correctly.
+
+### Near-Limit Case
+
+Near the ceiling, behavior was not fully reliable.
+
+Observed:
+
+- around `90k` tokens, streaming started correctly and emitted SSE events immediately
+- near the top end, some requests stalled or timed out client-side
+- non-streaming near-limit requests could hang without returning bytes before client timeout
+
+Interpretation:
+
+- this does not look like our Docker wrapper being wrong
+- it looks like an image/runtime/Responses maturity issue in this GPT-OSS path
+
+That should be documented plainly, which is why it is in both README and this file.
+
+## What The Repo Should Claim Publicly
+
+Accurate claims:
+
+- GPT-OSS 20B works on Strix Halo with this image path
+- `/v1/responses` works
+- function calling works
+- streaming works
+- Docker-only setup is thin and reproducible
+
+Claims this repo should not make:
+
+- “fully production ready OpenAI parity”
+- “durable memory built in”
+- “all Responses features are complete”
+- “high-context streaming is fully robust”
+
+## Recommended Production Architecture
+
+This repo should be presented as the inference layer only.
+
+Production shape above it:
+
+1. backend receives client request
+2. backend sends `input` + `tools` to vLLM
+3. backend receives `function_call`
+4. backend executes tool
+5. backend sends `function_call_output`
+6. backend receives final assistant message
+7. backend persists session state on its own
+
+That is the correct split for the current stack.
+
+## Bottom Line
+
+This repository proves something valuable:
+
+- Strix Halo can run GPT-OSS 20B behind a Dockerized vLLM `/v1/responses` service
+
+But it also documents the current boundaries honestly:
+
+- `tool_choice` should be fixed to `auto`
+- memory/session state should be owned by your backend
+- low output budgets can be consumed by visible reasoning
+- very high context lengths still have rough edges on this image/runtime path

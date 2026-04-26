@@ -1,13 +1,23 @@
-# Strix Halo GPT-OSS vLLM
+<h1 align="center">vllm-gpt</h1>
 
-![AMD Strix Halo](https://img.shields.io/badge/AMD-Strix%20Halo-ED1C24?logo=amd&logoColor=white)
-![ROCm](https://img.shields.io/badge/ROCm-7.2-EF5B25?logo=amd&logoColor=white)
-![vLLM](https://img.shields.io/badge/vLLM-ROCm%20Serve-4B2E83)
-![GPT-OSS](https://img.shields.io/badge/GPT--OSS-20B-111111)
-![Responses API](https://img.shields.io/badge/OpenAI-Responses%20API-0F172A)
-![Docker Compose](https://img.shields.io/badge/Docker%20Compose-Stack-2496ED?logo=docker&logoColor=white)
+<p align="center">
+  <strong>Production-oriented local inference baseline for <code>openai/gpt-oss-20b</code> on AMD Strix Halo. OpenAI Responses API over a verified ROCm/vLLM image, no source build.</strong>
+</p>
 
-Production-oriented local inference baseline for `openai/gpt-oss-20b` on AMD Strix Halo, exposing OpenAI-style `/v1/responses` through a single Docker Compose service with host-backed weights and a verified ROCm/vLLM image lane.
+<p align="center">
+  <img src="https://img.shields.io/badge/Status-Working-brightgreen" alt="Status" />
+  <img src="https://img.shields.io/badge/AMD-Strix_Halo-ED1C24?logo=amd&logoColor=white" alt="AMD Strix Halo" />
+  <img src="https://img.shields.io/badge/ROCm-7.2-EF5B25?logo=amd&logoColor=white" alt="ROCm" />
+  <img src="https://img.shields.io/badge/vLLM-0.14.0rc0-4B2E83" alt="vLLM" />
+  <img src="https://img.shields.io/badge/GPT--OSS-20B-111111" alt="GPT-OSS" />
+  <img src="https://img.shields.io/badge/License-MIT-blue" alt="License" />
+</p>
+
+---
+
+## What this is
+
+A single Docker Compose service that runs `openai/gpt-oss-20b` behind OpenAI-style `/v1/responses` on AMD Strix Halo, using a host-mounted weights cache and a prebuilt ROCm/vLLM image (`rocm/vllm-dev:rocm7.2_navi_ubuntu24.04_py3.12_pytorch_2.9_vllm_0.14.0rc0`). No local build, no patches.
 
 This repository exists because getting GPT-OSS, vLLM, ROCm, and Strix Halo to agree with each other was not a one-command story. Stock paths failed, ROCm lanes differed, memory behavior needed manual control, and several Responses edge cases only became visible after real end-to-end testing. The result here is the smallest setup that still feels close to a production-grade home inference system: one service, one model, one mounted cache, one documented set of caveats, and no unnecessary abstraction.
 
@@ -151,3 +161,9 @@ Strix Halo is UMA. If you let vLLM auto-size KV cache aggressively, it can reser
 ## Read More
 
 See `llm.txt` for the line-by-line `.env.template` explanation, the tested request/response shapes, and the exact caveats we observed.
+
+---
+
+## License
+
+[MIT](LICENSE).
